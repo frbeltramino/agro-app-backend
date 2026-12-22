@@ -1,157 +1,60 @@
 import { pool } from "../db/connection.js";
 
-// Crear OTP
-export const createOTP = async (req, res) => {
-  try {
-    const { email, otp } = req.body;
-
-    if (!email || !otp) {
-      return res.status(400).json({
-        message: "Email y OTP son obligatorios",
-      });
-    }
-
-    // Verificar si ya existe un OTP para ese email
-    const [existing] = await pool.query(
-      `SELECT id FROM otps WHERE email = ? LIMIT 1`,
-      [email]
-    );
-
-    if (existing.length > 0) {
-      return res.status(400).json({
-        message: "Ya existe un OTP pendiente para este email",
-      });
-    }
-
-    await pool.query(
-      `INSERT INTO otps (email, otp) VALUES (?, ?)`,
-      [email, otp]
-    );
-
-    res.json({
-      message: "OTP creado correctamente",
-    });
-
-  } catch (err) {
-    console.error(err);
-
-    if (err.code === "ER_DUP_ENTRY") {
-      return res.status(400).json({
-        message: "Ya existe un OTP para este email",
-      });
-    }
-
-    res.status(500).json({
-      message: "Error al crear OTP",
-    });
-  }
-};
-
-// Eliminar OTP por email
-export const deleteOTPByEmail = async (req, res) => {
-  try {
-    const { email } = req.params;
-
-    if (!email) {
-      return res.status(400).json({
-        message: "Email es obligatorio",
-      });
-    }
-
-    const [result] = await pool.query(
-      `DELETE FROM otps WHERE email = ?`,
-      [email]
-    );
-
-    if (result.affectedRows === 0) {
-      return res.status(404).json({
-        message: "No se encontró OTP para ese email",
-      });
-    }
-
-    res.json({
-      message: "OTP eliminado correctamente",
-    });
-
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({
-      message: "Error al eliminar OTP",
-    });
-  }
-};
-
-// Obtener OTP por email
-export const getOTPByEmail = async (req, res) => {
-  try {
-    const { email } = req.params;
-
-    if (!email) {
-      return res.status(400).json({
-        message: "Email es obligatorio",
-      });
-    }
-
-    const [rows] = await pool.query(
-      `SELECT * FROM otps WHERE email = ? LIMIT 1`,
-      [email]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({
-        message: "OTP no encontrado",
-      });
-    }
-
-    res.json({
-      otp: rows[0],
-    });
-
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({
-      message: "Error al obtener OTP",
-    });
-  }
-};
-
 // Verificar OTP
 export const verifyOTP = async (req, res) => {
+  const email = String(req.body.email || "").trim().toLowerCase();
+  const { otp, purpose } = req.body;
+  const validPurposes = ["register", "password_reset"];
+
+  if (!email || !/^\d{6}$/.test(String(otp || "")) || !validPurposes.includes(purpose)) {
+    return res.status(400).json({ message: "Email, código y propósito válido son obligatorios" });
+  }
+
+  let connection;
   try {
-    const { email, otp } = req.body;
-
-    if (!email || !otp) {
-      return res.status(400).json({
-        message: "Email y OTP son obligatorios",
-      });
-    }
-
-    // Buscar OTP en la base de datos
-    const [rows] = await pool.query(
-      `SELECT * FROM otps WHERE email = ? AND otp = ? LIMIT 1`,
-      [email, otp]
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      `SELECT id, otp, attempts, expires_at > NOW() AS is_valid
+       FROM otps WHERE email = ? AND purpose = ? FOR UPDATE`,
+      [email, purpose]
     );
 
-    if (rows.length === 0) {
-      return res.status(400).json({
-        message: "OTP inválido o no encontrado",
-      });
+    if (rows.length === 0 || !rows[0].is_valid) {
+      if (rows.length > 0) await connection.query("DELETE FROM otps WHERE id = ?", [rows[0].id]);
+      await connection.commit();
+      return res.status(400).json({ message: "OTP inválido o expirado" });
     }
 
-    // OTP válido → eliminarlo para que no se pueda reutilizar
-    await pool.query(
-      `DELETE FROM otps WHERE email = ? AND otp = ?`,
-      [email, otp]
+    const row = rows[0];
+    if (row.attempts >= 5) {
+      await connection.query("DELETE FROM otps WHERE id = ?", [row.id]);
+      await connection.commit();
+      return res.status(429).json({ message: "Se excedió el límite de intentos; solicita otro código" });
+    }
+
+    if (String(row.otp) !== String(otp)) {
+      const attempts = row.attempts + 1;
+      if (attempts >= 5) {
+        await connection.query("DELETE FROM otps WHERE id = ?", [row.id]);
+      } else {
+        await connection.query("UPDATE otps SET attempts = ? WHERE id = ?", [attempts, row.id]);
+      }
+      await connection.commit();
+      return res.status(400).json({ message: "OTP inválido o expirado" });
+    }
+
+    await connection.query(
+      "UPDATE otps SET verified_at = COALESCE(verified_at, NOW()) WHERE id = ?",
+      [row.id]
     );
-
-    res.json({
-      message: "OTP verificado correctamente",
-    });
-
+    await connection.commit();
+    return res.json({ message: "OTP verificado correctamente" });
   } catch (err) {
+    if (connection) await connection.rollback();
     console.error(err);
-    res.status(500).json({
-      message: "Error al verificar OTP",
-    });
+    return res.status(500).json({ message: "Error al verificar OTP" });
+  } finally {
+    connection?.release();
   }
 };
