@@ -752,9 +752,14 @@ ENGINE=InnoDB;
 /*Tabla OTP*/
 CREATE TABLE otps (
   id INT AUTO_INCREMENT PRIMARY KEY,
-  email VARCHAR(255) NOT NULL UNIQUE,
+  email VARCHAR(255) NOT NULL,
+  purpose ENUM('register','password_reset') NOT NULL,
   otp VARCHAR(6) NOT NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  expires_at DATETIME NOT NULL,
+  verified_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_otps_email_purpose (email, purpose)
 );
 
 /*10/02/2026*/
