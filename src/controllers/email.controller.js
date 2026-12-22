@@ -1,33 +1,31 @@
-import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import { randomInt } from "node:crypto";
+import { Resend } from "resend";
 import { getOTPEmailTemplate } from "../emailTemplates/template.OTP.js";
 import { pool } from "../db/connection.js";
 dotenv.config();
 
-
-const transporter = nodemailer.createTransport({
-  host: "smtp.gmail.com",
-  port: 465,          // TLS
-  secure: true,       // true para TLS
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-  connectionTimeout: 10_000,
-  greetingTimeout: 10_000,
-  socketTimeout: 10_000,
-});
-
 export const sendOTPEmail = async (to, otp) => {
-  const { subject, html } = getOTPEmailTemplate(otp);
+  // Mantener el alias temporal por si el entorno local usa el nombre anterior.
+  const apiKey = process.env.RESEND_API_KEY || process.env.API_KEY_RESEND;
+  const from = process.env.RESEND_FROM_EMAIL;
+  if (!apiKey) throw new Error("Falta configurar RESEND_API_KEY");
+  if (!from) throw new Error("Falta configurar RESEND_FROM_EMAIL");
 
-  await transporter.sendMail({
-    from: `"AgroHuracán" <${process.env.EMAIL_USER}>`,
+  const { subject, html } = getOTPEmailTemplate(otp);
+  const resend = new Resend(apiKey);
+  const { data, error } = await resend.emails.send({
+    from,
     to,
     subject,
     html,
   });
+
+  if (error) {
+    throw new Error(`Resend: ${error.message}`);
+  }
+
+  return data;
 };
 
 export const sendOTPController = async (req, res) => {
@@ -71,9 +69,10 @@ export const sendOTPController = async (req, res) => {
       message: "Si el email es válido, recibirás un código",
     });
   } catch (error) {
-    console.error(error);
+    console.error("Error enviando OTP:", error);
     return res.status(500).json({
       message: "Error enviando OTP",
+      ...(process.env.NODE_ENV !== "production" && { detail: error.message }),
     });
   }
 };
